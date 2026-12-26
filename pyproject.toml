@@ -4,15 +4,32 @@ build-backend = "hatchling.build"
 
 [project]
 name = "saferetry"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Stop AI agents and retries from doing the same action twice"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Anik" }]
+keywords = ["ai", "agents", "retry", "idempotency", "langgraph"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/JahirulAnik/saferetry"
+Issues = "https://github.com/JahirulAnik/saferetry/issues"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.28", "langgraph>=1.2"]
+
+[tool.hatch.version]
+path = "src/saferetry/__init__.py"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
