@@ -3,6 +3,9 @@
 import asyncio
 import pickle
 import sqlite3
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -177,7 +180,113 @@ def test_a_file_from_version_0_2_0_still_works(path):
         create_order("A2")
     create_order("A3")
     assert orders == ["A3"]
-    assert [record.key for record in store.unknown()] == ["A2"]
+    assert [(record.key, record.reason) for record in store.unknown()] == [("A2", "no_check")]
+
+
+def test_a_file_from_version_0_3_0_still_works(path):
+    db = sqlite3.connect(path)
+    db.execute(
+        "CREATE TABLE actions (action TEXT NOT NULL, key TEXT NOT NULL, status TEXT NOT NULL,"
+        " result TEXT, updated_at REAL NOT NULL, arguments TEXT, PRIMARY KEY (action, key))"
+    )
+    db.execute("INSERT INTO actions VALUES ('order', 'A1', 'started', NULL, 2.0, 'a hash')")
+    db.commit()
+    db.close()
+
+    store = SQLiteStore(path)
+
+    (record,) = store.unknown()
+    assert (record.key, record.updated_at) == ("A1", 2.0)
+    assert (record.arguments, record.reason) == ("a hash", None)
+
+
+def test_the_reason_is_saved_and_a_later_check_updates_it(call_once, path):
+    answers = [ConnectionError("the shop is offline"), NOT_FOUND, "created"]
+
+    def create_order(order_id, quantity=1):
+        raise LostReply
+
+    def find_order(order_id, quantity=1):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def saved():
+        return SQLiteStore(path).get("order", "A1")  # like a new program that opens the file
+
+    guarded = call_once(create_order, key=by_order, check=find_order)
+    with pytest.raises(LostReply):
+        guarded("A1")
+    started = saved()
+    assert started.reason is None  # nobody has tried again yet
+
+    for reason in ("check_failed", "check_found_nothing"):
+        with pytest.raises(UnknownOutcome) as caught:
+            guarded("A1")
+        assert caught.value.reason == saved().reason == reason
+        assert caught.value.started_at == saved().updated_at == started.updated_at
+        assert [record.reason for record in SQLiteStore(path).unknown()] == [reason]
+
+    assert guarded("A1") == "created"
+    assert (saved().status, saved().reason) == ("done", None)
+
+
+def test_a_late_reason_does_not_change_an_action_that_is_done(store):
+    store.start("order", "A1")
+    store.mark_done("order", "A1", "created")
+    store.set_reason("order", "A1", "check_found_nothing")
+
+    record = store.get("order", "A1")
+    assert (record.status, record.result, record.reason) == ("done", "created", None)
+
+
+def test_a_call_that_comes_too_early_can_wait_and_ask_again(store):
+    """The first call is healthy but slow. The second call must not look like a lost order."""
+    is_running, may_finish = threading.Event(), threading.Event()
+    orders = []
+
+    @once(store, key=by_order, check=lambda order_id: NOT_FOUND)
+    def create_order(order_id):
+        orders.append(order_id)
+        is_running.set()
+        assert may_finish.wait(30)
+        return "created"
+
+    before = time.time()
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(create_order, "A1")
+        assert is_running.wait(30)
+        with pytest.raises(UnknownOutcome) as caught:
+            create_order("A1")
+        assert before <= caught.value.started_at <= time.time()
+        may_finish.set()
+        assert first.result() == "created"
+
+    assert create_order("A1") == "created"
+    assert orders == ["A1"]
+
+
+def test_the_message_says_when_the_action_was_started():
+    assert "started at 1970-01-01 00:00:05 UTC," in str(UnknownOutcome("order", "A1", started_at=5))
+    assert "started before," in str(UnknownOutcome("order", "A1"))
+
+
+def test_the_caller_still_gets_unknown_outcome_if_the_reason_cannot_be_saved(
+    call_once, store, monkeypatch
+):
+    def create_order(order_id, quantity=1):
+        raise LostReply
+
+    def fail(*args):
+        raise sqlite3.OperationalError("database is locked")
+
+    guarded = call_once(create_order, key=by_order)
+    with pytest.raises(LostReply):
+        guarded("A1")
+    monkeypatch.setattr(store, "set_reason", fail)
+    with pytest.raises(UnknownOutcome):
+        guarded("A1")
 
 
 def test_started_is_written_with_the_safest_sqlite_setting(store):
@@ -194,8 +303,9 @@ def test_started_is_in_the_file_before_the_action_runs(store, path):
 
 
 def test_the_errors_can_travel_between_processes():
-    unknown = pickle.loads(pickle.dumps(UnknownOutcome("order", "A1", "check_failed")))
+    unknown = pickle.loads(pickle.dumps(UnknownOutcome("order", "A1", "check_failed", 5.0)))
     conflict = pickle.loads(pickle.dumps(KeyConflict("order", "A1")))
 
-    assert (unknown.action, unknown.key, unknown.reason) == ("order", "A1", "check_failed")
+    assert (unknown.action, unknown.key) == ("order", "A1")
+    assert (unknown.reason, unknown.started_at) == ("check_failed", 5.0)
     assert (conflict.action, conflict.key) == ("order", "A1")

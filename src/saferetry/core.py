@@ -1,10 +1,13 @@
 """The @once decorator."""
 
 import asyncio
+import contextlib
 import functools
 import hashlib
 import inspect
 import json
+import sqlite3
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -64,15 +67,16 @@ def once(
                     if record.status == DONE:
                         return record.result
                     if check is None:
-                        raise UnknownOutcome(action, action_key, NO_CHECK)
+                        raise await asyncio.to_thread(_unknown, store, record, NO_CHECK)
                     try:
                         found = check(*args, **kwargs)
                         if inspect.isawaitable(found):
                             found = await found
                     except Exception as error:
-                        raise UnknownOutcome(action, action_key, CHECK_FAILED) from error
+                        unknown = await asyncio.to_thread(_unknown, store, record, CHECK_FAILED)
+                        raise unknown from error
                     if found is NOT_FOUND:
-                        raise UnknownOutcome(action, action_key, CHECK_FOUND_NOTHING)
+                        raise await asyncio.to_thread(_unknown, store, record, CHECK_FOUND_NOTHING)
                     await asyncio.to_thread(store.mark_done, action, action_key, found)
                     return found
 
@@ -98,13 +102,13 @@ def once(
                 if record.status == DONE:
                     return record.result
                 if check is None:
-                    raise UnknownOutcome(action, action_key, NO_CHECK)
+                    raise _unknown(store, record, NO_CHECK)
                 try:
                     found = check(*args, **kwargs)
                 except Exception as error:
-                    raise UnknownOutcome(action, action_key, CHECK_FAILED) from error
+                    raise _unknown(store, record, CHECK_FAILED) from error
                 if found is NOT_FOUND:
-                    raise UnknownOutcome(action, action_key, CHECK_FOUND_NOTHING)
+                    raise _unknown(store, record, CHECK_FOUND_NOTHING)
                 store.mark_done(action, action_key, found)
                 return found
 
@@ -126,11 +130,20 @@ def _start(store: SQLiteStore, action: str, key: str, arguments: "str | None") -
     if store.start(action, key, arguments):
         return None
     # "started" but not "done" means: it may still be running, or it may have crashed.
-    record = store.get(action, key) or Record(action, key, STARTED, None, 0.0)
+    # If the line is gone, another call removed it just now, after a safe error.
+    record = store.get(action, key) or Record(action, key, STARTED, None, time.time())
     # Files from version 0.2.0 and older have no fingerprint, so there is nothing to compare.
     if None not in (arguments, record.arguments) and arguments != record.arguments:
         raise KeyConflict(action, key)
     return record
+
+
+def _unknown(store: SQLiteStore, record: Record, reason: str) -> UnknownOutcome:
+    """Save the reason in the notebook, and return the error to raise."""
+    # The reason is only a note. If it cannot be saved, the caller still needs this error.
+    with contextlib.suppress(sqlite3.Error):
+        store.set_reason(record.action, record.key, reason)
+    return UnknownOutcome(record.action, record.key, reason, record.updated_at)
 
 
 def _fingerprinter(function: Any) -> "Callable[[tuple, dict], str | None]":

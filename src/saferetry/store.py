@@ -18,8 +18,9 @@ class Record(NamedTuple):
     key: str
     status: str
     result: Any
-    updated_at: float
+    updated_at: float  # when it was started, or when it was done
     arguments: "str | None" = None  # a fingerprint (hash), not the arguments themselves
+    reason: "str | None" = None  # why the last repeated call could not find the result
 
 
 class SQLiteStore:
@@ -42,23 +43,25 @@ class SQLiteStore:
                 " result TEXT,"
                 " updated_at REAL NOT NULL,"
                 " arguments TEXT,"
+                " reason TEXT,"
                 " PRIMARY KEY (action, key))"
             )
             self._upgrade(db)
 
     @staticmethod
     def _upgrade(db):
-        """Add the column that files from version 0.2.0 and older do not have."""
+        """Add the columns that files from older versions do not have."""
 
-        def has_arguments():
-            return any(row[1] == "arguments" for row in db.execute("PRAGMA table_info(actions)"))
+        def columns():
+            return {row[1] for row in db.execute("PRAGMA table_info(actions)")}
 
-        if not has_arguments():
-            try:
-                db.execute("ALTER TABLE actions ADD COLUMN arguments TEXT")
-            except sqlite3.OperationalError:
-                if not has_arguments():  # else another program added it at the same time
-                    raise
+        for column in ("arguments", "reason"):  # new in 0.3.0 and in 0.4.0
+            if column not in columns():
+                try:
+                    db.execute(f"ALTER TABLE actions ADD COLUMN {column} TEXT")
+                except sqlite3.OperationalError:
+                    if column not in columns():  # else another program added it just now
+                        raise
 
     @contextlib.contextmanager
     def _connect(self):
@@ -86,15 +89,24 @@ class SQLiteStore:
         """Return what the notebook says about an action, or None."""
         with self._connect() as db:
             row = db.execute(
-                "SELECT status, result, updated_at, arguments FROM actions"
+                "SELECT status, result, updated_at, arguments, reason FROM actions"
                 " WHERE action = ? AND key = ?",
                 (action, key),
             ).fetchone()
         if row is None:
             return None
-        status, result, updated_at, arguments = row
+        status, result, updated_at, arguments, reason = row
         value = json.loads(result) if status == DONE else None
-        return Record(action, key, status, value, updated_at, arguments)
+        return Record(action, key, status, value, updated_at, arguments, reason)
+
+    def set_reason(self, action: str, key: str, reason: str) -> None:
+        """Write why the result is unknown. This does nothing if the action is done."""
+        with self._connect() as db:
+            # updated_at stays the same, because it says when the action was started.
+            db.execute(
+                "UPDATE actions SET reason = ? WHERE action = ? AND key = ? AND status = ?",
+                (reason, action, key, STARTED),
+            )
 
     def mark_done(self, action: str, key: str, result: Any = None) -> None:
         """Write "done" with the result. The result must work as JSON."""
@@ -104,7 +116,7 @@ class SQLiteStore:
                 "INSERT INTO actions (action, key, status, result, updated_at)"
                 " VALUES (?, ?, ?, ?, ?) ON CONFLICT (action, key) DO UPDATE"
                 " SET status = excluded.status, result = excluded.result,"
-                " updated_at = excluded.updated_at",
+                " updated_at = excluded.updated_at, reason = NULL",
                 (action, key, DONE, text, time.time()),
             )
 
@@ -117,8 +129,8 @@ class SQLiteStore:
         """List the actions that were started but never finished, oldest first."""
         with self._connect() as db:
             rows = db.execute(
-                "SELECT action, key, updated_at, arguments FROM actions"
+                "SELECT action, key, updated_at, arguments, reason FROM actions"
                 " WHERE status = ? ORDER BY updated_at",
                 (STARTED,),
             ).fetchall()
-        return [Record(action, key, STARTED, None, at, args) for action, key, at, args in rows]
+        return [Record(action, key, STARTED, None, *rest) for action, key, *rest in rows]

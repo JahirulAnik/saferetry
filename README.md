@@ -98,15 +98,36 @@ The error tells you why the result is unknown:
 | `"check_found_nothing"` | The check function ran and returned `NOT_FOUND` |
 | `"check_failed"` | The check function raised an error, which is in `error.__cause__` |
 
+**Maybe it is still running.** `error.started_at` is the time when the action was started, like
+`time.time()`. If that is only a moment ago, wait and call the function again. This is safe: you get
+the saved result if the first try is finished, and the action does not run twice.
+
+```python
+import time
+from saferetry import UnknownOutcome
+
+try:
+    create_order("A1")
+except UnknownOutcome as error:
+    if time.time() - error.started_at < 60:
+        print("It may still be running. Try again soon.")
+    else:
+        print("Look at the shop:", error.reason)
+```
+
 **Or decide by hand.** Look at the service yourself, then write the answer in the notebook:
 
 ```python
 for record in store.unknown():
-    print(record.action, record.key)
+    print(record.action, record.key, record.reason)
 
 store.mark_done("create_order", "A1", "created")  # it happened
 store.forget("create_order", "A2")  # it did not happen, so it can run again
 ```
+
+Since version 0.4.0, the last reason is saved in the file too, so you can still read it tomorrow.
+`record.reason` is `None` if nobody has called the function again. `record.updated_at` is the time
+when the action was started.
 
 ## Async functions
 
@@ -151,7 +172,8 @@ Do not list timeouts here. After a timeout, the service may have done the action
   client, it compares only the type. The file keeps a hash of the arguments, not their text.
 - If two functions have the same name and share a file, give each one its own `name="..."`.
 - If you rename a function, saferetry forgets its old actions. Use `name="..."` to keep them.
-- saferetry cannot tell "still running" from "crashed". Both count as unknown.
+- saferetry cannot tell "still running" from "crashed". Both count as unknown. Use
+  `error.started_at` to decide if you want to wait.
 - Results are saved as JSON, so return text, numbers, lists or dicts. A repeated call gets the JSON
   version, so a tuple comes back as a list.
 - The file works for many programs on one computer. Do not put it on a network drive.
