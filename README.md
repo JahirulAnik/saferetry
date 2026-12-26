@@ -43,7 +43,7 @@ The `key` is the name of one action, such as the order number.
 | Done | Returns the saved result and does not run the action again |
 | Started, but not done | Does not run the action again. Nobody knows if it happened, so it raises `UnknownOutcome`. |
 
-It works with normal Python functions, so you can use it with LangGraph or without any agent tool.
+It works with normal and async Python functions, so you can use it with LangGraph or without any agent tool.
 In LangGraph, put `@tool` above `@once`.
 
 ## Try it
@@ -97,6 +97,27 @@ store.mark_done("create_order", "A1", "created")  # it happened
 store.forget("create_order", "A2")  # it did not happen, so it can run again
 ```
 
+## Async functions
+
+Since version 0.2.0, `@once` works the same way with async functions, and `check` can be async too:
+
+```python
+async def find_order(order_id):
+    async with httpx.AsyncClient() as client:
+        reply = await client.get(f"https://shop.example/orders/{order_id}")
+    return "created" if reply.status_code == 200 else NOT_FOUND
+
+@once(store, key=lambda order_id: order_id, check=find_order)
+async def create_order(order_id):
+    async with httpx.AsyncClient() as client:
+        reply = await client.post("https://shop.example/orders", json={"order_id": order_id})
+    reply.raise_for_status()
+    return "created"
+```
+
+If the task is cancelled while the action runs, the result is unknown, so it is not run again.
+It needs asyncio. Trio is not supported.
+
 ## Errors that are safe to retry
 
 Some errors prove that nothing was sent. List them, and the action can run again after them:
@@ -120,7 +141,7 @@ Do not list timeouts here. After a timeout, the service may have done the action
 - Results are saved as JSON, so return text, numbers, lists or dicts. A repeated call gets the JSON
   version, so a tuple comes back as a list.
 - The file works for many programs on one computer. Do not put it on a network drive.
-- Async functions do not work yet.
+- Generator functions (functions with `yield`) do not work.
 
 ## Run the tests
 
