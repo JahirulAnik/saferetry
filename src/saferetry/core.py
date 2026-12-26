@@ -2,11 +2,13 @@
 
 import asyncio
 import functools
+import hashlib
 import inspect
+import json
 from collections.abc import Callable
 from typing import Any
 
-from .errors import UnknownOutcome
+from .errors import CHECK_FAILED, CHECK_FOUND_NOTHING, NO_CHECK, KeyConflict, UnknownOutcome
 from .store import DONE, STARTED, Record, SQLiteStore
 
 
@@ -33,7 +35,8 @@ def once(
 
     store: the notebook that remembers actions.
     key: gets the same arguments as the function and returns the name of this
-        action, such as the order number.
+        action, such as the order number. The same key with different arguments
+        raises KeyConflict.
     name: the name of this kind of action. The default is the function's name.
     check: gets the same arguments as the function. It is called when the result
         is unknown. It returns the result if the action happened, or NOT_FOUND.
@@ -45,6 +48,7 @@ def once(
         if inspect.isgeneratorfunction(function) or inspect.isasyncgenfunction(function):
             raise TypeError("saferetry does not support generator functions")
         action = name or function.__name__
+        fingerprint = _fingerprinter(function)
 
         if _is_async(function):
 
@@ -53,18 +57,24 @@ def once(
                 action_key = _key_text(key(*args, **kwargs))
 
                 # The notebook is a file, so use a thread: other tasks can go on meanwhile.
-                record = await asyncio.to_thread(_start, store, action, action_key)
+                record = await asyncio.to_thread(
+                    _start, store, action, action_key, fingerprint(args, kwargs)
+                )
                 if record is not None:
                     if record.status == DONE:
                         return record.result
-                    if check is not None:
+                    if check is None:
+                        raise UnknownOutcome(action, action_key, NO_CHECK)
+                    try:
                         found = check(*args, **kwargs)
                         if inspect.isawaitable(found):
                             found = await found
-                        if found is not NOT_FOUND:
-                            await asyncio.to_thread(store.mark_done, action, action_key, found)
-                            return found
-                    raise UnknownOutcome(action, action_key)
+                    except Exception as error:
+                        raise UnknownOutcome(action, action_key, CHECK_FAILED) from error
+                    if found is NOT_FOUND:
+                        raise UnknownOutcome(action, action_key, CHECK_FOUND_NOTHING)
+                    await asyncio.to_thread(store.mark_done, action, action_key, found)
+                    return found
 
                 try:
                     result = await function(*args, **kwargs)
@@ -83,16 +93,20 @@ def once(
         def wrapper(*args, **kwargs):
             action_key = _key_text(key(*args, **kwargs))
 
-            record = _start(store, action, action_key)
+            record = _start(store, action, action_key, fingerprint(args, kwargs))
             if record is not None:
                 if record.status == DONE:
                     return record.result
-                if check is not None:
+                if check is None:
+                    raise UnknownOutcome(action, action_key, NO_CHECK)
+                try:
                     found = check(*args, **kwargs)
-                    if found is not NOT_FOUND:
-                        store.mark_done(action, action_key, found)
-                        return found
-                raise UnknownOutcome(action, action_key)
+                except Exception as error:
+                    raise UnknownOutcome(action, action_key, CHECK_FAILED) from error
+                if found is NOT_FOUND:
+                    raise UnknownOutcome(action, action_key, CHECK_FOUND_NOTHING)
+                store.mark_done(action, action_key, found)
+                return found
 
             try:
                 result = function(*args, **kwargs)
@@ -107,12 +121,45 @@ def once(
     return decorate
 
 
-def _start(store: SQLiteStore, action: str, key: str) -> "Record | None":
+def _start(store: SQLiteStore, action: str, key: str, arguments: "str | None") -> "Record | None":
     """Write "started". Return None for a new action, or else what the notebook says."""
-    if store.start(action, key):
+    if store.start(action, key, arguments):
         return None
     # "started" but not "done" means: it may still be running, or it may have crashed.
-    return store.get(action, key) or Record(action, key, STARTED, None, 0.0)
+    record = store.get(action, key) or Record(action, key, STARTED, None, 0.0)
+    # Files from version 0.2.0 and older have no fingerprint, so there is nothing to compare.
+    if None not in (arguments, record.arguments) and arguments != record.arguments:
+        raise KeyConflict(action, key)
+    return record
+
+
+def _fingerprinter(function: Any) -> "Callable[[tuple, dict], str | None]":
+    """Return a function that turns the arguments of one call into a short hash."""
+    try:
+        signature = inspect.signature(function)
+    except (TypeError, ValueError):  # some functions written in C
+        signature = None
+
+    def fingerprint(args, kwargs):
+        if signature is None:
+            arguments = {"args": args, "kwargs": kwargs}
+        else:
+            # f("A1"), f(order_id="A1") and f("A1", quantity=<the default>) are the same call.
+            bound = signature.bind(*args, **kwargs)
+            bound.apply_defaults()
+            arguments = bound.arguments
+        try:
+            text = json.dumps(arguments, sort_keys=True, default=_only_the_type)
+        except (TypeError, ValueError):
+            return None
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    return fingerprint
+
+
+def _only_the_type(value: Any) -> str:
+    # Other objects can look different after a restart, so compare only their type.
+    return f"<{type(value).__qualname__}>"
 
 
 def _is_async(function: Any) -> bool:
