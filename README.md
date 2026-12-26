@@ -2,8 +2,6 @@
 
 Stop AI agents and retries from doing the same action twice.
 
-> **Status:** just started. The bug demo works. The fix is not written yet.
-
 ## The problem
 
 1. An AI agent sends an order to a shop.
@@ -12,40 +10,111 @@ Stop AI agents and retries from doing the same action twice.
 4. The shop now has two orders.
 
 The same thing can happen with emails, payments and support tickets.
-This demo is based on [LangGraph issue 9622](https://github.com/langchain-ai/langgraph/issues/9622).
+[LangGraph issue 9622](https://github.com/langchain-ai/langgraph/issues/9622) is a real example.
 
-## See the bug
+## The fix
 
-You need Python 3.10 or newer.
+Add one line above the function that does the action:
+
+```python
+import httpx
+from saferetry import SQLiteStore, once
+
+store = SQLiteStore("actions.db")
+
+@once(store, key=lambda order_id: order_id)
+def create_order(order_id):
+    httpx.post("https://shop.example/orders", json={"order_id": order_id}).raise_for_status()
+    return "created"
+```
+
+saferetry writes every action in a small notebook, which is a SQLite file on your disk.
+The `key` is the name of one action, such as the order number.
+
+| What the notebook says | What saferetry does |
+| --- | --- |
+| Nothing yet | Writes "started", runs the action, then writes "done" with the result |
+| Done | Returns the saved result and does not run the action again |
+| Started, but not done | Does not run the action again. Nobody knows if it happened, so it raises `UnknownOutcome`. |
+
+It works with normal Python functions, so you can use it with LangGraph or without any agent tool.
+In LangGraph, put `@tool` above `@once`.
+
+## Try it
+
+You need Python 3.10 or newer. In the folder of this repo, run:
 
 ```sh
 pip install -e ".[dev]"
 python examples/double_order.py
+python examples/one_order.py
 ```
 
-It prints:
+The first demo shows the bug and the second shows the fix:
 
 ```
 The agent says: created
 Orders in the shop: 2
+
+The agent says: created
+Orders in the shop: 1
 ```
 
-## The plan for version 0.1
+## When the result is unknown
 
-One line above a function will protect it. This does not work yet:
+**Let your code check.** Give a function that asks the service if the action happened.
+saferetry calls it with the same arguments, but only when the result is unknown.
+Return the result if the action happened, and `NOT_FOUND` if you cannot find it.
 
 ```python
-@once(store, key=lambda order_id: order_id)
+from saferetry import NOT_FOUND
+
+def find_order(order_id):
+    reply = httpx.get(f"https://shop.example/orders/{order_id}")
+    return "created" if reply.status_code == 200 else NOT_FOUND
+
+@once(store, key=lambda order_id: order_id, check=find_order)
 def create_order(order_id):
     ...
 ```
 
-- [x] Show the bug
-- [ ] Save "started" and "done" for each action in a SQLite file
-- [ ] Add `@once`, so the same key runs the action only one time
-- [ ] Stop with an `UnknownOutcome` error when nobody knows if the action happened
-- [ ] Let the user give a function that checks if the action happened
-- [ ] Show the demo again with 1 order
+After `NOT_FOUND`, saferetry still raises `UnknownOutcome`. The first try may still be running,
+or the service may be slow to show it.
+
+**Or decide by hand.** Look at the service yourself, then write the answer in the notebook:
+
+```python
+for record in store.unknown():
+    print(record.action, record.key)
+
+store.mark_done("create_order", "A1", "created")  # it happened
+store.forget("create_order", "A2")  # it did not happen, so it can run again
+```
+
+## Errors that are safe to retry
+
+Some errors prove that nothing was sent. List them, and the action can run again after them:
+
+```python
+@once(store, key=lambda order_id: order_id, safe_errors=(httpx.ConnectError,))
+def create_order(order_id):
+    ...
+```
+
+Do not list timeouts here. After a timeout, the service may have done the action.
+
+## Limits
+
+- No library can promise "exactly once" for every service. When saferetry does not know, it stops
+  and does not guess.
+- Choose the key with care. If two different orders have the same key, the second one is not sent.
+- If two functions have the same name and share a file, give each one its own `name="..."`.
+- If you rename a function, saferetry forgets its old actions. Use `name="..."` to keep them.
+- saferetry cannot tell "still running" from "crashed". Both count as unknown.
+- Results are saved as JSON, so return text, numbers, lists or dicts. A repeated call gets the JSON
+  version, so a tuple comes back as a list.
+- The file works for many programs on one computer. Do not put it on a network drive.
+- Async functions do not work yet.
 
 ## Run the tests
 
