@@ -46,6 +46,9 @@ The `key` is the name of one action, such as the order number.
 It works with normal and async Python functions, so you can use it with LangGraph or without any agent tool.
 In LangGraph, put `@tool` above `@once`.
 
+If the same key comes back with **different arguments**, it is a different action and not a retry.
+Then saferetry raises `KeyConflict`. It does not run the action and does not return the old result.
+
 ## Try it
 
 You need Python 3.10 or newer. Download this repo, open its folder, and run:
@@ -86,6 +89,14 @@ def create_order(order_id):
 
 After `NOT_FOUND`, saferetry still raises `UnknownOutcome`. The first try may still be running,
 or the service may be slow to show it.
+
+The error tells you why the result is unknown:
+
+| `error.reason` | What it means |
+| --- | --- |
+| `"no_check"` | You gave no check function |
+| `"check_found_nothing"` | The check function ran and returned `NOT_FOUND` |
+| `"check_failed"` | The check function raised an error, which is in `error.__cause__` |
 
 **Or decide by hand.** Look at the service yourself, then write the answer in the notebook:
 
@@ -134,7 +145,10 @@ Do not list timeouts here. After a timeout, the service may have done the action
 
 - No library can promise "exactly once" for every service. When saferetry does not know, it stops
   and does not guess.
-- Choose the key with care. If two different orders have the same key, the second one is not sent.
+- Choose the key with care. If two different orders have the same key, the second one is not sent,
+  and you get a `KeyConflict` error.
+- `KeyConflict` compares text, numbers, lists and dicts. For other objects, such as a date or a
+  client, it compares only the type. The file keeps a hash of the arguments, not their text.
 - If two functions have the same name and share a file, give each one its own `name="..."`.
 - If you rename a function, saferetry forgets its old actions. Use `name="..."` to keep them.
 - saferetry cannot tell "still running" from "crashed". Both count as unknown.
