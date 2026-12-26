@@ -1,0 +1,18 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "saferetry"
+version = "0.0.1"
+description = "Stop AI agents and retries from doing the same action twice"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.28", "langgraph>=1.2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
