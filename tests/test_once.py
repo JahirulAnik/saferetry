@@ -270,12 +270,20 @@ def test_an_empty_key_is_refused(store):
         create_order("")
 
 
-def test_async_functions_are_refused_clearly(store):
-    async def create_order(order_id):
+def test_generator_functions_are_refused_clearly(store):
+    def create_order(order_id):
+        yield "created"
+
+    with pytest.raises(TypeError, match="generator"):
+        once(store, key=by_order)(create_order)
+
+
+def test_an_async_check_needs_an_async_function(store):
+    async def find_order(order_id):
         return "created"
 
-    with pytest.raises(TypeError, match="async"):
-        once(store, key=by_order)(create_order)
+    with pytest.raises(TypeError, match="async check"):
+        once(store, key=by_order, check=find_order, name="order")(lambda order_id: "created")
 
 
 def test_unknown_outcome_can_travel_between_processes():
