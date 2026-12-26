@@ -14,7 +14,13 @@ The same thing can happen with emails, payments and support tickets.
 
 ## The fix
 
-Add one line above the function that does the action:
+Install it:
+
+```sh
+pip install saferetry
+```
+
+Then add one line above the function that does the action:
 
 ```python
 import httpx
@@ -42,7 +48,7 @@ In LangGraph, put `@tool` above `@once`.
 
 ## Try it
 
-You need Python 3.10 or newer. In the folder of this repo, run:
+You need Python 3.10 or newer. Download this repo, open its folder, and run:
 
 ```sh
 pip install -e ".[dev]"
@@ -50,7 +56,7 @@ python examples/double_order.py
 python examples/one_order.py
 ```
 
-The first demo shows the bug and the second shows the fix:
+The first demo shows the bug, and the second shows the fix:
 
 ```
 The agent says: created
