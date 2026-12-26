@@ -37,6 +37,13 @@ class Shop:
                 self.end_headers()
                 self.wfile.write(b"ok")
 
+            def do_GET(self):
+                body = json.dumps(shop.orders).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
             def log_message(self, *args):
                 pass
 
@@ -77,7 +84,6 @@ def main():
 
     print("The agent says:", answer)
     print("Orders in the shop:", len(shop.orders))
-    return shop.orders
 
 
 if __name__ == "__main__":
