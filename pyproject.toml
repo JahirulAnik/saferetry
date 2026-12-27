@@ -24,6 +24,7 @@ dependencies = []
 [project.urls]
 Homepage = "https://github.com/JahirulAnik/saferetry"
 Issues = "https://github.com/JahirulAnik/saferetry/issues"
+Changelog = "https://github.com/JahirulAnik/saferetry/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.28", "langgraph>=1.2"]
