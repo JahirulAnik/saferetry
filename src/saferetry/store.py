@@ -33,6 +33,7 @@ class SQLiteStore:
         self.path = os.fspath(path)
         if self.path in ("", ":memory:"):
             raise ValueError("SQLiteStore needs a real file, because it must survive a restart")
+        self.path = os.path.abspath(self.path)  # keep this file, also after os.chdir()
         self.timeout = timeout
         with self._connect() as db:
             db.execute(
@@ -75,13 +76,21 @@ class SQLiteStore:
         finally:
             db.close()
 
-    def start(self, action: str, key: str, arguments: "str | None" = None) -> bool:
+    def start(
+        self,
+        action: str,
+        key: str,
+        arguments: "str | None" = None,
+        started_at: "float | None" = None,
+    ) -> bool:
         """Write "started". Return False if this action is already in the notebook."""
+        if started_at is None:
+            started_at = time.time()
         with self._connect() as db:
             cursor = db.execute(
                 "INSERT INTO actions (action, key, status, updated_at, arguments)"
                 " VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-                (action, key, STARTED, time.time(), arguments),
+                (action, key, STARTED, started_at, arguments),
             )
             return cursor.rowcount == 1
 
@@ -120,10 +129,21 @@ class SQLiteStore:
                 (action, key, DONE, text, time.time()),
             )
 
-    def forget(self, action: str, key: str) -> None:
-        """Remove an action from the notebook, so that it can run again."""
+    def forget(self, action: str, key: str, started_at: "float | None" = None) -> None:
+        """Remove an action from the notebook, so that it can run again.
+
+        With ``started_at``, remove it only if it is still the try that started at
+        this time. A newer try, or an action that is done, stays in the notebook.
+        """
         with self._connect() as db:
-            db.execute("DELETE FROM actions WHERE action = ? AND key = ?", (action, key))
+            if started_at is None:
+                db.execute("DELETE FROM actions WHERE action = ? AND key = ?", (action, key))
+            else:
+                db.execute(
+                    "DELETE FROM actions"
+                    " WHERE action = ? AND key = ? AND status = ? AND updated_at = ?",
+                    (action, key, STARTED, started_at),
+                )
 
     def unknown(self) -> "list[Record]":
         """List the actions that were started but never finished, oldest first."""

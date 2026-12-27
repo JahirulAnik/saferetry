@@ -37,6 +37,10 @@ def create_order(order_id):
 saferetry writes every action in a small notebook, which is a SQLite file on your disk.
 The `key` is the name of one action, such as the order number.
 
+**In a real program, write the full path of the file**, such as `SQLiteStore("/home/me/shop/actions.db")`.
+With only `"actions.db"`, the file is made in the folder where you start the program. If you start it
+from another folder, it makes a new and empty notebook, and it can send old orders again.
+
 | What the notebook says | What saferetry does |
 | --- | --- |
 | Nothing yet | Writes "started", runs the action, then writes "done" with the result |
@@ -44,7 +48,6 @@ The `key` is the name of one action, such as the order number.
 | Started, but not done | Does not run the action again. Nobody knows if it happened, so it raises `UnknownOutcome`. |
 
 It works with normal and async Python functions, so you can use it with LangGraph or without any agent tool.
-In LangGraph, put `@tool` above `@once`.
 
 If the same key comes back with **different arguments**, it is a different action and not a retry.
 Then saferetry raises `KeyConflict`. It does not run the action and does not return the old result.
@@ -74,6 +77,7 @@ Orders in the shop: 1
 **Let your code check.** Give a function that asks the service if the action happened.
 saferetry calls it with the same arguments, but only when the result is unknown.
 Return the result if the action happened, and `NOT_FOUND` if you cannot find it.
+`None`, `False` and empty results also mean "not found".
 
 ```python
 from saferetry import NOT_FOUND
@@ -95,7 +99,7 @@ The error tells you why the result is unknown:
 | `error.reason` | What it means |
 | --- | --- |
 | `"no_check"` | You gave no check function |
-| `"check_found_nothing"` | The check function ran and returned `NOT_FOUND` |
+| `"check_found_nothing"` | The check function ran, but it did not find the action |
 | `"check_failed"` | The check function raised an error, which is in `error.__cause__` |
 
 **Maybe it is still running.** `error.started_at` is the time when the action was started, like
@@ -128,6 +132,25 @@ store.forget("create_order", "A2")  # it did not happen, so it can run again
 Since version 0.4.0, the last reason is saved in the file too, so you can still read it tomorrow.
 `record.reason` is `None` if nobody has called the function again. `record.updated_at` is the time
 when the action was started.
+
+## Use it with LangGraph
+
+Put `@tool` above `@once`. LangGraph can also fill in values such as `config`, `state` or
+`tool_call_id`. They can change on every try, so list them in `ignore`:
+
+```python
+from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import tool
+
+@tool
+@once(store, key=lambda order_id, config: order_id, ignore=("config",))
+def create_order(order_id: str, config: RunnableConfig) -> str:
+    """Create an order."""
+    ...
+```
+
+Without `ignore`, the next try has another `config`, and saferetry raises `KeyConflict`.
+`ignore` is new in version 0.5.0. You can use it for every argument that changes on every try.
 
 ## Async functions
 
@@ -168,15 +191,21 @@ Do not list timeouts here. After a timeout, the service may have done the action
   and does not guess.
 - Choose the key with care. If two different orders have the same key, the second one is not sent,
   and you get a `KeyConflict` error.
-- `KeyConflict` compares text, numbers, lists and dicts. For other objects, such as a date or a
-  client, it compares only the type. The file keeps a hash of the arguments, not their text.
+- `KeyConflict` compares text, numbers, lists, dicts, sets, dates, times, `Decimal`, `UUID`, bytes,
+  paths, enums and Pydantic models. For other objects, such as a client or a dataclass, it compares
+  only the type.
+- The file keeps a hash of the arguments, not their text. But it keeps the keys and the results as
+  normal text, so do not put passwords in them.
+- If your function fails, let it raise an error. If it returns an error text, saferetry saves this
+  text as the result and does not run the action again.
 - If two functions have the same name and share a file, give each one its own `name="..."`.
 - If you rename a function, saferetry forgets its old actions. Use `name="..."` to keep them.
 - saferetry cannot tell "still running" from "crashed". Both count as unknown. Use
   `error.started_at` to decide if you want to wait.
 - Results are saved as JSON, so return text, numbers, lists or dicts. A repeated call gets the JSON
   version, so a tuple comes back as a list.
-- The file works for many programs on one computer. Do not put it on a network drive.
+- The file works for many programs on one computer. Do not put it on a network drive. All programs
+  that share a file should use the same version of saferetry.
 - Generator functions (functions with `yield`) do not work.
 
 ## Run the tests
