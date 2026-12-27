@@ -51,12 +51,16 @@ class KeyConflict(RuntimeError):
 
     This is a different action, not a retry, so it needs its own key.
     saferetry does not run it and does not return the old result.
+
+    If only an argument such as LangGraph's config is different, it is the same
+    action. Then add the name of this argument to ``ignore`` in ``@once``.
     """
 
     def __init__(self, action: str, key: str):
         super().__init__(
             f"{action!r} with key {key!r} was used before with different arguments. "
-            "It was not run. Give each different action its own key."
+            "It was not run. Give each different action its own key. If it is the same action, "
+            "add the arguments that change on every try to ignore=(...)."
         )
         self.action = action
         self.key = key
