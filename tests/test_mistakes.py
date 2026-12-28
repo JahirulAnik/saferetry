@@ -11,7 +11,7 @@ from decimal import Decimal
 from enum import Enum
 from importlib.resources import files
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -260,6 +260,56 @@ def test_a_langgraph_tool_that_takes_config_asks_the_check(store, use_async):
         result = asyncio.run(app.ainvoke(state)) if use_async else app.invoke(state)
         assert result["messages"][-1].content == "created"
     assert (orders, checks) == (["A1"], ["A1"])
+
+
+@pytest.mark.parametrize("use_async", [False, True])
+def test_a_langgraph_tool_that_makes_a_new_id_on_every_try(store, use_async):
+    messages = pytest.importorskip("langchain_core.messages")
+    tools = pytest.importorskip("langchain_core.tools")
+    graph = pytest.importorskip("langgraph.graph")
+    prebuilt = pytest.importorskip("langgraph.prebuilt")
+    types = pytest.importorskip("langgraph.types")
+    orders = []
+
+    def call_key(phone, runtime):
+        return f"{runtime.config['configurable']['thread_id']}:{runtime.tool_call_id}"
+
+    def buy_phone(phone: str, runtime: prebuilt.ToolRuntime) -> str:
+        """Buy a phone."""
+        orders.append(uuid4())
+        if len(orders) == 1:
+            raise LostReply
+        return "created"
+
+    async def buy_phone_async(phone: str, runtime: prebuilt.ToolRuntime) -> str:
+        """Buy a phone."""
+        return buy_phone(phone, runtime)
+
+    guard = once(store, key=call_key, name="buy_phone", ignore=("runtime",))
+    tool = tools.tool("buy_phone")(guard(buy_phone_async if use_async else buy_phone))
+    builder = graph.StateGraph(graph.MessagesState)
+    builder.add_node(
+        "tools",
+        prebuilt.ToolNode([tool]),
+        retry_policy=types.RetryPolicy(initial_interval=0.01),
+    )
+    builder.add_edge(graph.START, "tools")
+    app = builder.compile()
+
+    def ask(chat, call_id):
+        call = {"name": "buy_phone", "id": call_id, "args": {"phone": "Nokia"}}
+        state = {"messages": [messages.AIMessage(content="", tool_calls=[call])]}
+        config = {"configurable": {"thread_id": chat}}
+        result = asyncio.run(app.ainvoke(state, config)) if use_async else app.invoke(state, config)
+        return result["messages"][-1].content
+
+    with pytest.raises(UnknownOutcome):  # the reply is lost, and LangGraph tries again
+        ask("chat-1", "call-1")
+    assert len(orders) == 1
+
+    assert ask("chat-2", "call-1") == "created"  # another chat can use the same call ID
+    assert ask("chat-1", "call-2") == "created"  # the agent asks again, so it is a new call
+    assert len(orders) == 3
 
 
 # Errors that are safe to retry

@@ -37,6 +37,9 @@ def create_order(order_id):
 saferetry writes every action in a small notebook, which is a SQLite file on your disk.
 The `key` is the name of one action, such as the order number.
 
+**The key must be the same on every try.** Do not use an ID that is new every time, such as one from
+`uuid4()`. saferetry would see a new action on every try and run it again.
+
 **In a real program, write the full path of the file**, such as `SQLiteStore("/home/me/shop/actions.db")`.
 With only `"actions.db"`, the file is made in the folder where you start the program. If you start it
 from another folder, it makes a new and empty notebook, and it can send old orders again.
@@ -151,6 +154,33 @@ def create_order(order_id: str, config: RunnableConfig) -> str:
 
 Without `ignore`, the next try has another `config`, and saferetry raises `KeyConflict`.
 `ignore` is new in version 0.5.0. You can use it for every argument that changes on every try.
+
+### If the tool has no order number
+
+LangGraph gives every tool call an ID, and this ID stays the same when LangGraph tries again. Use it
+as the key, together with the ID of the chat:
+
+```python
+from langchain_core.tools import tool
+from langgraph.prebuilt import ToolRuntime
+
+def call_key(phone, runtime):
+    chat = runtime.config["configurable"]["thread_id"]
+    return f"{chat}:{runtime.tool_call_id}"
+
+@tool
+@once(store, key=call_key, ignore=("runtime",))
+def buy_phone(phone: str, runtime: ToolRuntime) -> str:
+    """Buy a phone."""
+    ...
+```
+
+LangGraph fills in `runtime`, and the agent does not see it. You need LangGraph 1.2 or newer, and
+you must start the graph with a `thread_id`.
+
+Now the tool can make a new order ID on every try, and there is still only one order. But if the
+agent itself calls the tool again, that is a new call with a new ID, so there can be a second order.
+An order number is the better key if you have one.
 
 ## Async functions
 
